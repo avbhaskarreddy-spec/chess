@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simple Two-Player Chess</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                    colors: {
+                        'light-square': '#F0D9B5',
+                        'dark-square': '#B58863',
+                        'highlight': '#99D98C',
+                        'selected': '#89CFF0',
+                        'check-highlight': '#F05252', /* Red for check */
+                        'move-indicator': 'rgba(0, 0, 0, 0.1)',
+                        'capture-indicator': 'rgba(255, 0, 0, 0.4)',
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        .chess-board {
+            display: grid;
+            grid-template-columns: repeat(8, 1fr);
+            grid-template-rows: repeat(8, 1fr);
+            aspect-ratio: 1 / 1;
+            max-width: 600px; /* Max size for desktop view */
+            width: 95vw; /* Fluid width for mobile/small screens */
+            box-shadow: 0 10px 15px rgba(0, 0, 0, 0.3);
+            border-radius: 8px;
+            overflow: hidden;
+            margin-top: 20px;
+        }
+
+        .square {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-size: clamp(2rem, 8vw, 4rem); /* Responsive font size */
+            cursor: pointer;
+            transition: background-color 0.15s ease-in-out;
+            user-select: none;
+        }
+
+        .piece {
+            line-height: 1; /* Fix vertical alignment */
+        }
+
+        .white-piece {
+            color: #ffffff;
+            text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.8);
+        }
+
+        .black-piece {
+            color: #333333;
+            text-shadow: 1px 1px 2px rgba(255, 255, 255, 0.8);
+        }
+
+        /* Responsive adjustments for piece size if needed */
+        @media (min-width: 600px) {
+            .square {
+                font-size: 4rem;
+            }
+        }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen flex flex-col items-center p-4 font-sans">
+
+    <div id="status" class="text-xl font-semibold mb-4 p-3 rounded-lg shadow-md bg-white w-full max-w-sm text-center">
+        White's Turn
+    </div>
+
+    <div class="chess-board" id="chessboard">
+        <!-- Board squares will be injected here by JavaScript -->
+    </div>
+
+    <button id="reset-button" class="mt-8 px-6 py-2 bg-indigo-600 text-white font-bold rounded-full shadow-lg hover:bg-indigo-700 transition duration-150 transform hover:scale-105">
+        Reset Game
+    </button>
+
+
+    <script>
+        // --- Game State & Constants ---
+        const WHITE = 'white';
+        const BLACK = 'black';
+        const boardElement = document.getElementById('chessboard');
+        const statusElement = document.getElementById('status');
+        
+        let board = [];
+        let turn = WHITE;
+        let selectedPosition = null; // { row, col }
+        let isGameOver = false;
+
+        // Advanced Game State (for Castling and En Passant)
+        let castlingRights = {
+            white: { kingSide: true, queenSide: true },
+            black: { kingSide: true, queenSide: true }
+        };
+        let enPassantTarget = null; // Stores { r, c } of the square *behind* the passed pawn, or null
+
+        // Piece definitions using standard Unicode characters
+        const PIECES = {
+            K: { color: WHITE, type: 'king', unicode: '\u2654' },
+            Q: { color: WHITE, type: 'queen', unicode: '\u2655' },
+            R: { color: WHITE, type: 'rook', unicode: '\u2656' },
+            B: { color: WHITE, type: 'bishop', unicode: '\u2657' },
+            N: { color: WHITE, type: 'knight', unicode: '\u2658' },
+            P: { color: WHITE, type: 'pawn', unicode: '\u2659' },
+            k: { color: BLACK, type: 'king', unicode: '\u265A' },
+            q: { color: BLACK, type: 'queen', unicode: '\u265B' },
+            r: { color: BLACK, type: 'rook', unicode: '\u265C' },
+            b: { color: BLACK, type: 'bishop', unicode: '\u265D' },
+            n: { color: BLACK, type: 'knight', unicode: '\u265E' },
+            p: { color: BLACK, type: 'pawn', unicode: '\u265F' },
+            '.': null
+        };
+
+        // FEN (Forsyth–Edwards Notation) for starting position
+        const STARTING_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR";
+
+        // --- Core Chess Logic (Check/Checkmate/Stalemate & Piece Movement) ---
+
+        /**
+         * Finds the position of the King for the specified color.
+         * @param {string} color - WHITE or BLACK.
+         * @param {Array<Array<object|null>>} boardState - The board to check.
+         * @returns {{r: number, c: number}|null} King position or null.
+         */
+        function getKingPosition(color, boardState) {
+            const kingType = 'king';
+            for (let r = 0; r < 8; r++) {
+                for (let c = 0; c < 8; c++) {
+                    const piece = boardState[r][c];
+                    if (piece && piece.type === kingType && piece.color === color) {
+                        return { r, c };
+                    }
+                }
+            }
+            return null; 
+        }
+
+        /**
+         * Checks if a path between two squares is clear (used for R, B, Q).
+         */
+        function isPathClear(from, to, boardState) {
+            const dr = Math.sign(to.row - from.row);
+            const dc = Math.sign(to.col - from.col);
+            let r = from.row + dr;
+            let c = from.col + dc;
+
+            while (r !== to.row || c !== to.col) {
+                if (boardState[r][c]) {
+                    return false; // Path is blocked
+                }
+                r += dr;
+                c += dc;
+            }
+            return true; // Path is clear
+        }
+
+
+        /**
+         * Checks if a move is pseudo-legal based purely on piece movement rules, ignoring 'Check'.
+         * Includes checks for Castling and En Passant conditions (excluding safety).
+         */
+        function isPseudoLegalMove(from, to, piece, boardState) {
+            if (!piece) return false;
+
+            const dr = to.row - from.row;
+            const dc = to.col - from.col;
+            // Ensure target is on the board and not the same square
+            if (from.row === to.row && from.col === to.col) return false;
+
+            const pieceAtTarget = boardState[to.row][to.col];
+            // Cannot capture your own piece
+            if (pieceAtTarget && pieceAtTarget.color === piece.color) return false;
+
+            // --- Piece Specific Moves ---
+            switch (piece.type) {
+                case 'pawn':
+                    const direction = (piece.color === WHITE) ? -1 : 1;
+                    const startRow = (piece.color === WHITE) ? 6 : 1;
+
+                    // Standard 1-step move
+                    if (dc === 0 && dr === direction) {
+                        return !pieceAtTarget; // Must be empty
+                    }
+
+                    // Initial 2-step move
+                    if (dc === 0 && dr === 2 * direction && from.row === startRow) {
+                        return !pieceAtTarget && isPathClear(from, to, boardState); // Must be empty and path clear
+                    }
+
+                    // Diagonal Capture (Normal)
+                    if (Math.abs(dc) === 1 && dr === direction && pieceAtTarget) {
+                        return true; 
+                    }
+                    
+                    // Diagonal Capture (En Passant)
+                    if (Math.abs(dc) === 1 && dr === direction && !pieceAtTarget) {
+                        // Ensure the move is exactly to the enPassantTarget square
+                        if (enPassantTarget && to.r === enPassantTarget.r && to.c === enPassantTarget.c) {
+                            return true;
+                        }
+                    }
+                    return false;
+
+                case 'knight':
+                    // L-shape move: (2, 1) or (1, 2)
+                    const absDr = Math.abs(dr);
+                    const absDc = Math.abs(dc);
+                    return (absDr === 2 && absDc === 1) || (absDr === 1 && absDc === 2);
+
+                case 'bishop':
+                    // Diagonal move: |dr| === |dc|
+                    if (Math.abs(dr) === Math.abs(dc)) {
+                        return isPathClear(from, to, boardState);
+                    }
+                    return false;
+
+                case 'rook':
+                    // Horizontal or Vertical move
+                    if ((dr === 0 && dc !== 0) || (dc === 0 && dr !== 0)) {
+                        return isPathClear(from, to, boardState);
+                    }
+                    return false;
+
+                case 'queen':
+                    // Rook or Bishop move
+                    const isDiagonal = Math.abs(dr) === Math.abs(dc);
+                    const isStraight = (dr === 0 && dc !== 0) || (dc === 0 && dr !== 0);
+                    if (isDiagonal || isStraight) {
+                        return isPathClear(from, to, boardState);
+                    }
+                    return false;
+
+                case 'king':
+                    // One step in any direction
+                    if (Math.abs(dr) <= 1 && Math.abs(dc) <= 1) {
+                        return true;
+                    }
+
+                    // Special check for Castling (2-step horizontal move)
+                    if (Math.abs(dr) === 0 && Math.abs(dc) === 2) {
+                        const color = piece.color;
+                        const isKingSide = dc === 2;
+                        const isQueenSide = dc === -2;
+                        
+                        // 1. Check if castling rights exist
+                        if ((isKingSide && castlingRights[color].kingSide) || (isQueenSide && castlingRights[color].queenSide)) {
+                            // 2. Check squares between King and Rook are empty
+                            const passage1Col = isKingSide ? 5 : 3;
+                            const passage2Col = isKingSide ? 6 : 2;
+                            const rookCol = isKingSide ? 7 : 0;
+
+                            if (boardState[from.row][passage1Col] || boardState[from.row][passage2Col]) {
+                                 return false; // Path blocked
+                            }
+                            if (isQueenSide && boardState[from.row][1]) {
+                                return false; // Must be empty on c-file for Queen-side
+                            }
+                            
+                            // 3. Rook must be present (implicit from starting FEN, but good check)
+                            const rookPiece = boardState[from.row][rookCol];
+                            if (!rookPiece || rookPiece.type !== 'rook' || rookPiece.color !== color) {
+                                return false;
+                            }
+
+                            // NOTE: King safety checks (in check, passing through check) handled in isValidMove
+                            return true; 
+                        }
+                    }
+                    return false;
+
+                default:
+                    return false;
+            }
+        }
+        
+        /**
+         * Checks if a square is attacked by a piece of the specified color on the given board.
+         */
+        function isSquareAttacked(targetR, targetC, attackingColor, boardState) {
+            for (let r = 0; r < 8; r++) {
+                for (let c = 0; c < 8; c++) {
+                    const piece = boardState[r][c];
+                    if (piece && piece.color === attackingColor) {
+                        const from = { row: r, col: c };
+                        const to = { row: targetR, col: targetC };
+
+                        // Special handling for checking pawn attacks (only diagonal is an attack, not forward)
+                        if (piece.type === 'pawn') {
+                            const direction = (piece.color === WHITE) ? -1 : 1;
+                            if (r + direction === targetR && Math.abs(c - targetC) === 1) {
+                                return true;
+                            }
+                        } else if (isPseudoLegalMove(from, to, piece, boardState)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        /**
+         * Checks if the King of the specified color is currently in check.
+         */
+        function isKingInCheck(color, boardState) {
+            const kingPos = getKingPosition(color, boardState);
+            if (!kingPos) return false; 
+
+            const opponentColor = color === WHITE ? BLACK : WHITE;
+            return isSquareAttacked(kingPos.r, kingPos.c, opponentColor, boardState);
+        }
+
+        /**
+         * Simulates a move and checks if it leaves the King of the moving color in check.
+         */
+        function leavesKingInCheck(from, to, pieceColor, isEnPassant = false) {
+            // 1. Create a deep copy of the current board
+            const tempBoard = board.map(row => [...row]); 
+            const movingPiece = tempBoard[from.row][from.col];
+
+            // 2. Simulate the move
+            tempBoard[to.row][to.col] = movingPiece;
+            tempBoard[from.row][from.col] = null;
+            
+            // Special simulation for En Passant: remove the captured pawn
+            if (isEnPassant) {
+                const capturedPawnRow = from.row;
+                const capturedPawnCol = to.col;
+                tempBoard[capturedPawnRow][capturedPawnCol] = null; 
+            }
+
+            // 3. Check if the King is in check on the temporary board
+            return isKingInCheck(pieceColor, tempBoard);
+        }
+
+        /**
+         * The main move validation function: checks pseudo-legality AND King safety.
+         */
+        function isValidMove(from, to, piece) {
+            if (isGameOver) return false;
+            
+            // 1. Check if the move adheres to the piece's movement rules (pseudo-legality)
+            if (!isPseudoLegalMove(from, to, piece, board)) {
+                return false;
+            }
+            
+            const dr = to.row - from.row;
+            const dc = to.col - from.col;
+            const isCastling = piece.type === 'king' && Math.abs(dc) === 2 && dr === 0;
+            const isEnPassant = piece.type === 'pawn' && enPassantTarget && 
+                                to.row === enPassantTarget.r && to.col === enPassantTarget.c;
+
+            // 2. Special King Safety Check for Castling
+            if (isCastling) {
+                const color = piece.color;
+                const opponentColor = color === WHITE ? BLACK : WHITE;
+                const passage1Col = dc === 2 ? 5 : 3; // f1/f8 or d1/d8
+                const passage2Col = dc === 2 ? 6 : 2; // g1/g8 or c1/c8
+                const row = from.row;
+
+                // King cannot be in check, or pass through check
+                if (isKingInCheck(color, board) || 
+                    isSquareAttacked(row, passage1Col, opponentColor, board) || 
+                    isSquareAttacked(row, passage2Col, opponentColor, board)) {
+                    return false;
+                }
+                // Castling is valid if all checks pass
+                return true; 
+            }
+
+            // 3. General King Safety Check (for all non-castling moves)
+            if (leavesKingInCheck(from, to, piece.color, isEnPassant)) {
+                return false;
+            }
+
+            return true;
+        }
+
+        /**
+         * Finds all legal moves for the given color on the current board.
+         */
+        function getAllLegalMoves(color) {
+            const legalMoves = [];
+            for (let r = 0; r < 8; r++) {
+                for (let c = 0; c < 8; c++) {
+                    const piece = board[r][c];
+                    if (piece && piece.color === color) {
+                        for (let tr = 0; tr < 8; tr++) {
+                            for (let tc = 0; tc < 8; tc++) {
+                                const from = { row: r, col: c };
+                                const to = { row: tr, col: tc };
+
+                                // Use the main isValidMove which includes all legality checks
+                                if (isValidMove(from, to, piece)) {
+                                     legalMoves.push({ from, to });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return legalMoves;
+        }
+
+        // --- Game Setup and Handling ---
+
+        /**
+         * Initializes the board state from a FEN string.
+         */
+        function initializeBoard(fen = STARTING_FEN) {
+            if (typeof fen !== 'string') {
+                fen = STARTING_FEN;
+            }
+
+            board = Array(8).fill(0).map(() => Array(8).fill(null));
+            const ranks = fen.split('/');
+            
+            ranks.forEach((rank, r) => {
+                let c = 0;
+                for (let char of rank) {
+                    if (/\d/.test(char)) {
+                        c += parseInt(char, 10);
+                    } else {
+                        const pieceDef = PIECES[char];
+                        if (pieceDef) {
+                            board[r][c] = { ...pieceDef, char: char };
+                        }
+                        c++;
+                    }
+                }
+            });
+            turn = WHITE;
+            selectedPosition = null;
+            isGameOver = false;
+            // Reset advanced state
+            castlingRights = {
+                white: { kingSide: true, queenSide: true },
+                black: { kingSide: true, queenSide: true }
+            };
+            enPassantTarget = null;
+            renderBoard();
+            updateStatus();
+        }
+
+        /**
+         * Renders the current state of the board onto the HTML.
+         */
+        function renderBoard() {
+            boardElement.innerHTML = '';
+            const kingInCheck = isKingInCheck(turn, board);
+            
+            for (let r = 0; r < 8; r++) {
+                for (let c = 0; c < 8; c++) {
+                    const square = document.createElement('div');
+                    const isLight = (r + c) % 2 === 0;
+                    square.className = `square ${isLight ? 'bg-light-square' : 'bg-dark-square'}`;
+                    square.dataset.row = r;
+                    square.dataset.col = c;
+                    square.addEventListener('click', () => handleSquareClick(r, c));
+
+                    const pieceData = board[r][c];
+                    
+                    if (pieceData) {
+                        const pieceElement = document.createElement('span');
+                        pieceElement.className = `piece ${pieceData.color === WHITE ? 'white-piece' : 'black-piece'}`;
+                        pieceElement.textContent = pieceData.unicode;
+                        square.appendChild(pieceElement);
+                        
+                        // Highlight King if in Check
+                        if (pieceData.type === 'king' && pieceData.color === turn && kingInCheck) {
+                            square.classList.add('bg-check-highlight');
+                        }
+                    }
+
+                    // Highlight selected piece
+                    if (selectedPosition && selectedPosition.row === r && selectedPosition.col === c) {
+                        square.classList.add('bg-selected', 'ring-4', 'ring-selected', 'ring-opacity-50');
+                    }
+
+                    // Highlight valid moves
+                    if (selectedPosition) {
+                        const movingPiece = board[selectedPosition.row][selectedPosition.col];
+                        if (movingPiece && isValidMove(selectedPosition, { row: r, col: c }, movingPiece)) {
+                            const targetPiece = board[r][c];
+                            // Check for normal capture or En Passant target square
+                            const isEnPassantTargetSquare = enPassantTarget && r === enPassantTarget.r && c === enPassantTarget.c && movingPiece.type === 'pawn';
+                            
+                            if (targetPiece || isEnPassantTargetSquare) {
+                                // Capture indicator
+                                square.classList.add('ring-4', 'ring-capture-indicator', isLight ? 'bg-light-square/50' : 'bg-dark-square/50');
+                            } else {
+                                // Move indicator
+                                const dot = document.createElement('div');
+                                dot.className = 'w-4 h-4 rounded-full bg-highlight opacity-75';
+                                square.appendChild(dot);
+                            }
+                        }
+                    }
+
+                    boardElement.appendChild(square);
+                }
+            }
+        }
+
+        /**
+         * Handles a click event on a square.
+         */
+        function handleSquareClick(r, c) {
+            if (isGameOver) return;
+
+            const clickedPiece = board[r][c];
+            const clickedPosition = { row: r, col: c };
+
+            // 1. SELECT/DESELECT piece
+            if (!selectedPosition) {
+                if (clickedPiece && clickedPiece.color === turn) {
+                    selectedPosition = clickedPosition;
+                    renderBoard();
+                }
+                return;
+            }
+
+            // Deselect
+            if (selectedPosition.row === r && selectedPosition.col === c) {
+                selectedPosition = null;
+                renderBoard();
+                return;
+            }
+
+            // 2. ATTEMPT MOVE
+            const movingPiece = board[selectedPosition.row][selectedPosition.col];
+            const from = selectedPosition;
+            const to = clickedPosition;
+            const dr = to.row - from.row;
+            const dc = to.col - from.col;
+
+            if (isValidMove(from, to, movingPiece)) {
+                
+                // 1. Check for En Passant Capture (must be done before main move)
+                const isEnPassantCapture = (movingPiece.type === 'pawn' && enPassantTarget && 
+                                            to.row === enPassantTarget.r && to.col === enPassantTarget.c);
+                
+                if (isEnPassantCapture) {
+                    const capturedPawnRow = from.row; // Pawn row stays the same
+                    const capturedPawnCol = to.col; // Pawn column is the destination column
+                    board[capturedPawnRow][capturedPawnCol] = null; // Remove the captured pawn
+                }
+
+                // 2. Perform the main piece move (MUTATION)
+                board[r][c] = movingPiece;
+                board[from.row][from.col] = null;
+
+                // 3. Check for Castling Move Execution
+                if (movingPiece.type === 'king' && Math.abs(dc) === 2) {
+                    const rookFromCol = dc === 2 ? 7 : 0; // 7 for King-side, 0 for Queen-side
+                    const rookToCol = dc === 2 ? 5 : 3;   // 5 for King-side, 3 for Queen-side
+                    const row = r;
+                    
+                    // Move the Rook
+                    board[row][rookToCol] = board[row][rookFromCol];
+                    board[row][rookFromCol] = null;
+                }
+                
+                // 4. Update Castling Rights
+                if (movingPiece.type === 'king') {
+                    castlingRights[movingPiece.color].kingSide = false;
+                    castlingRights[movingPiece.color].queenSide = false;
+                }
+                if (movingPiece.type === 'rook') {
+                    // Check if the moved rook was a corner rook
+                    const colorKey = movingPiece.color;
+                    const startRow = colorKey === WHITE ? 7 : 0;
+                    
+                    if (from.row === startRow && from.col === 0) castlingRights[colorKey].queenSide = false;
+                    if (from.row === startRow && from.col === 7) castlingRights[colorKey].kingSide = false;
+                }
+
+                // 5. Handle Pawn Promotion (simplification: auto-promote to Queen)
+                if (movingPiece.type === 'pawn' && (r === 0 || r === 7)) {
+                    const newChar = movingPiece.color === WHITE ? 'Q' : 'q';
+                    board[r][c] = { ...PIECES[newChar], char: newChar };
+                }
+
+                // 6. Set or Reset En Passant Target
+                const drAbs = Math.abs(r - from.row);
+                if (movingPiece.type === 'pawn' && drAbs === 2) {
+                    // Pawn moved two squares, set the square behind it as the target
+                    const targetRow = (movingPiece.color === WHITE) ? r + 1 : r - 1;
+                    enPassantTarget = { r: targetRow, c: c };
+                } else {
+                    enPassantTarget = null; // Reset target for all other moves
+                }
+
+
+                // 7. Switch turn and perform game-end check
+                turn = turn === WHITE ? BLACK : WHITE;
+                selectedPosition = null;
+                checkGameStatus();
+                renderBoard(); 
+                
+            } else if (clickedPiece && clickedPiece.color === turn) {
+                // 3. CHANGE SELECTION
+                selectedPosition = clickedPosition;
+                renderBoard();
+            } else {
+                // Invalid move or clicking on an opponent's piece without capture
+                selectedPosition = null;
+                renderBoard();
+            }
+        }
+        
+        /**
+         * Checks for Checkmate, Stalemate, and Check status.
+         */
+        function checkGameStatus() {
+            const opponentColor = turn;
+            const legalMoves = getAllLegalMoves(opponentColor);
+            const opponentInCheck = isKingInCheck(opponentColor, board);
+
+            if (legalMoves.length === 0) {
+                if (opponentInCheck) {
+                    // Checkmate
+                    isGameOver = true;
+                    updateStatus('CHECKMATE! ' + (opponentColor === WHITE ? BLACK : WHITE) + ' wins!');
+                } else {
+                    // Stalemate
+                    isGameOver = true;
+                    updateStatus('STALEMATE! Game is a draw.');
+                }
+            } else if (opponentInCheck) {
+                // Just Check
+                updateStatus('CHECK!');
+            } else {
+                // Normal turn
+                updateStatus();
+            }
+        }
+
+        /**
+         * Updates the game status display.
+         */
+        function updateStatus(message) {
+            if (message) {
+                statusElement.textContent = message;
+                statusElement.classList.remove('bg-white', 'bg-indigo-600', 'bg-gray-300');
+                if (message.includes('CHECKMATE') || message.includes('STALEMATE')) {
+                    statusElement.classList.add('bg-red-500', 'text-white', 'shadow-2xl');
+                } else if (message.includes('CHECK')) {
+                    statusElement.classList.add('bg-yellow-500', 'text-gray-800');
+                }
+                return;
+            }
+
+            // Default turn status
+            statusElement.textContent = `${turn.charAt(0).toUpperCase() + turn.slice(1)}'s Turn`;
+            statusElement.classList.remove('bg-red-500', 'bg-yellow-500', 'text-white', 'text-gray-800', 'shadow-2xl');
+
+            if (turn === WHITE) {
+                statusElement.classList.add('text-white', 'bg-indigo-600');
+            } else {
+                statusElement.classList.add('text-gray-800', 'bg-gray-300');
+            }
+        }
+
+        // --- Event Listeners and Initialization ---
+        resetButton.addEventListener('click', () => {
+            if (confirm("Are you sure you want to reset the game?")) {
+                initializeBoard();
+            }
+        });
+
+        // Initialize the game on window load
+        window.onload = () => initializeBoard();
+    </script>
+</body>
+</html>
